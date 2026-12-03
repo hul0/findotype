@@ -187,11 +187,28 @@ class TestServer(unittest.TestCase):
         with urllib.request.urlopen(f"{self.base_url}/") as resp:
             self.assertEqual(resp.status, HTTPStatus.OK)
             self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertIn("default-src 'self'", resp.headers.get("Content-Security-Policy", ""))
             body = resp.read().decode("utf-8")
         self.assertIn('class="skip-link"', body)
         self.assertIn('role="tablist"', body)
         self.assertIn('aria-live="polite"', body)
         self.assertIn("function escapeHtml(", body)
+        self.assertIn("data-disease-id=", body)
+        self.assertNotIn("onclick=\"inspectDirect(", body)
+
+    def test_query_length_limit(self):
+        long_q = "a" * 1001
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(f"{self.base_url}/api/search?q={long_q}")
+        self.assertEqual(ctx.exception.code, HTTPStatus.BAD_REQUEST)
+        ctx.exception.close()
+
+    def test_disease_id_length_limit(self):
+        long_id = "DOID:" + ("1" * 130)
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(f"{self.base_url}/api/diseases/{long_id}")
+        self.assertEqual(ctx.exception.code, HTTPStatus.BAD_REQUEST)
+        ctx.exception.close()
 
 
 if __name__ == "__main__":

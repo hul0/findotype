@@ -481,6 +481,12 @@
       justify-content: space-between;
       gap: 0.75rem;
     }
+
+    @media print {
+      header, .search-box, .sample-chips, .skip-link { display: none !important; }
+      body { background: #fff; color: #000; }
+      .card { break-inside: avoid; border-color: #ccc; }
+    }
   </style>
 </head>
 <body>
@@ -682,7 +688,7 @@
             <div class="section-subtitle">Identified Symptoms in Your Query (${data.extracted_phenotypes.length}):</div>
             <div class="symptom-tag-list">
               ${data.extracted_phenotypes.map(p => `
-                <span class="symptom-pill matched"><strong>${escapeHtml(p.term_name)}</strong></span>
+                <span class="symptom-pill ${p.negated ? 'unmatched' : 'matched'}">${p.negated ? 'Excluded: ' : ''}<strong>${escapeHtml(p.term_name)}</strong></span>
               `).join('')}
             </div>
           </div>
@@ -698,7 +704,7 @@
             <div class="card">
               <div class="card-header">
                 <div>
-                  <a href="#view-inspector" role="button" class="disease-heading" onclick="inspectDirect('${escapeHtml(d.disease_id)}'); return false;">${escapeHtml(capitalizeWords(d.disease_name))}</a>
+                  <a href="#view-inspector" role="button" class="disease-heading" data-disease-id="${escapeHtml(d.disease_id)}">${escapeHtml(capitalizeWords(d.disease_name))}</a>
                 </div>
                 <div class="match-pill">
                   ${escapeHtml(matchLabel)}
@@ -711,6 +717,9 @@
                 `).join('')}
                 ${d.unmatched_phenotypes.map(u => `
                   <span class="symptom-pill unmatched">✗ ${escapeHtml(u.name)}</span>
+                `).join('')}
+                ${(d.excluded_phenotypes || []).map(ex => `
+                  <span class="symptom-pill unmatched">Excluded present: ${escapeHtml(ex.name)}</span>
                 `).join('')}
               </div>
 
@@ -752,7 +761,7 @@
             <div class="card">
               <div class="card-header">
                 <div>
-                  <a href="#view-inspector" role="button" class="disease-heading" onclick="inspectDirect('${escapeHtml(r.id)}'); return false;">${escapeHtml(capitalizeWords(r.name))}</a>
+                  <a href="#view-inspector" role="button" class="disease-heading" data-disease-id="${escapeHtml(r.id)}">${escapeHtml(capitalizeWords(r.name))}</a>
                 </div>
                 <span class="badge">${escapeHtml(matchHumanType)}</span>
               </div>
@@ -849,7 +858,7 @@
               <div>
                 <div class="section-subtitle">Broader Medical Categories (Parents)</div>
                 ${d.parents.length ? d.parents.map(p => `
-                  <a href="#view-inspector" role="button" class="category-link" onclick="inspectDirect('${escapeHtml(p.id)}'); return false;">
+                  <a href="#view-inspector" role="button" class="category-link" data-disease-id="${escapeHtml(p.id)}">
                     ▲ ${escapeHtml(capitalizeWords(p.name))}
                   </a>
                 `).join('') : '<p style="color:var(--text-muted); font-size: 0.9rem;">Top-level category.</p>'}
@@ -859,7 +868,7 @@
                 <div class="section-subtitle">Specific Subtypes & Related Conditions (Children)</div>
                 ${d.children.length ? `
                   ${d.children.slice(0, 10).map(c => `
-                    <a href="#view-inspector" role="button" class="category-link" onclick="inspectDirect('${escapeHtml(c.id)}'); return false;">
+                    <a href="#view-inspector" role="button" class="category-link" data-disease-id="${escapeHtml(c.id)}">
                       ▼ ${escapeHtml(capitalizeWords(c.name))}
                     </a>
                   `).join('')}
@@ -980,6 +989,15 @@
         container.innerHTML = `<div class="card" style="color:red;">Error loading metrics: ${escapeHtml(err.message)}</div>`;
       }
     }
+
+    // Delegated click handler for disease navigation links (avoids inline JS-in-HTML)
+    document.addEventListener('click', (e) => {
+      const link = e.target.closest('[data-disease-id]');
+      if (link) {
+        e.preventDefault();
+        inspectDirect(link.getAttribute('data-disease-id'));
+      }
+    });
 
     // Auto-run initial match on page load
     window.addEventListener('DOMContentLoaded', () => {

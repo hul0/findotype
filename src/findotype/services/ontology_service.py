@@ -46,6 +46,10 @@ class Findotype:
         self.db_path = Path(db_path) if db_path != ":memory:" else ":memory:"
         self._conn: Optional[sqlite3.Connection] = None
         self._initialize_schema = initialize_schema
+        self._disease_repo: Optional[DiseaseRepository] = None
+        self._metadata_repo: Optional[MetadataRepository] = None
+        self._matcher: Optional[PhenotypeMatcher] = None
+        self._symptom_parser: Optional[SymptomParser] = None
 
     @property
     def connection(self) -> sqlite3.Connection:
@@ -60,28 +64,44 @@ class Findotype:
     @property
     def disease_repo(self) -> DiseaseRepository:
         """Disease repository instance."""
-        return DiseaseRepository(self.connection)
+        if self._disease_repo is None:
+            self._disease_repo = DiseaseRepository(self.connection)
+        return self._disease_repo
 
     @property
     def metadata_repo(self) -> MetadataRepository:
         """Metadata and provenance repository instance."""
-        return MetadataRepository(self.connection)
+        if self._metadata_repo is None:
+            self._metadata_repo = MetadataRepository(self.connection)
+        return self._metadata_repo
 
     @property
     def matcher(self) -> PhenotypeMatcher:
         """Clinical phenotype matching engine."""
-        return PhenotypeMatcher(self.connection)
+        if self._matcher is None:
+            self._matcher = PhenotypeMatcher(self.connection)
+        return self._matcher
 
     @property
     def symptom_parser(self) -> SymptomParser:
         """Clinical symptom parser."""
-        return SymptomParser(self.connection)
+        if self._symptom_parser is None:
+            self._symptom_parser = SymptomParser(self.connection)
+        return self._symptom_parser
 
-    def close(self) -> None:
-        """Close the underlying SQLite connection."""
+    def _invalidate_caches(self) -> None:
+        """Reset cached repositories and close connection after schema/data mutations."""
+        self._disease_repo = None
+        self._metadata_repo = None
+        self._matcher = None
+        self._symptom_parser = None
         if self._conn is not None:
             self._conn.close()
             self._conn = None
+
+    def close(self) -> None:
+        """Close the underlying SQLite connection."""
+        self._invalidate_caches()
 
     def __enter__(self):
         return self
@@ -224,9 +244,7 @@ class Findotype:
             include_obsolete=include_obsolete,
             source_url=source_url,
         )
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        self._invalidate_caches()
         return stats
 
     def import_hpo(
@@ -245,9 +263,7 @@ class Findotype:
             include_obsolete=include_obsolete,
             source_url=source_url,
         )
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        self._invalidate_caches()
         return stats
 
     @staticmethod

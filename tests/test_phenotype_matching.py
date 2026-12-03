@@ -48,6 +48,43 @@ class TestPhenotypeMatching(unittest.TestCase):
         results = self.engine.match_phenotypes("")
         self.assertEqual(results, [])
 
+    def test_negated_symptom_parsing_and_penalization(self):
+        # Insert two synthetic HP symptom terms and two diseases to verify negation penalization
+        conn = self.engine.connection
+        conn.executemany(
+            "INSERT OR IGNORE INTO entities (id, uri, name, namespace, entity_type, is_obsolete) VALUES (?, ?, ?, ?, 'CLASS', 0);",
+            [
+                ("HP:9990001", "http://purl.obolibrary.org/obo/HP_9990001", "testfever", "HP"),
+                ("HP:9990002", "http://purl.obolibrary.org/obo/HP_9990002", "testrash", "HP"),
+                ("DOID:9990001", "http://purl.obolibrary.org/obo/DOID_9990001", "test disease clean", "DOID"),
+                ("DOID:9990002", "http://purl.obolibrary.org/obo/DOID_9990002", "test disease rashy", "DOID"),
+            ],
+        )
+        conn.executemany(
+            "INSERT OR IGNORE INTO relationships (subject_id, predicate_id, predicate_label, object_id) VALUES (?, 'has_symptom', 'has_symptom', ?);",
+            [
+                ("DOID:9990001", "HP:9990001"),
+                ("DOID:9990002", "HP:9990001"),
+                ("DOID:9990002", "HP:9990002"),
+            ],
+        )
+        conn.commit()
+        self.engine._symptom_parser = None
+
+        extracted = self.engine.extract_symptoms("testfever, no testrash")
+        self.assertEqual(len(extracted), 2)
+        by_name = {s.matched_term_name: s for s in extracted}
+        self.assertFalse(by_name["testfever"].negated)
+        self.assertTrue(by_name["testrash"].negated)
+
+        results = self.engine.match_phenotypes("testfever, no testrash", limit=5)
+        self.assertGreaterEqual(len(results), 2)
+        self.assertEqual(results[0].disease_id, "DOID:9990001")
+        self.assertEqual(results[0].excluded_phenotypes, [])
+        rashy = next(r for r in results if r.disease_id == "DOID:9990002")
+        self.assertEqual(len(rashy.excluded_phenotypes), 1)
+        self.assertLess(rashy.score, results[0].score)
+
 
 if __name__ == "__main__":
     unittest.main()

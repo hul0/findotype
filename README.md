@@ -107,12 +107,17 @@ python3 -m http.server --directory dist 8080
 
 ## Web Interface & REST API
 
-The local web interface is built with a monochrome design (no gradients, accessible high-contrast layout) and includes:
+The web interface is built with a WCAG 2.1 AA-oriented monochrome design (skip-to-content link, ARIA `tablist`/`tabpanel` navigation, `aria-live` result regions, keyboard-accessible entity links, and `@media print` support) and runs both locally via `findotype serve` and as a zero-backend static site via `scripts/build_static.py`:
 
-1. **Clinical Symptom Matcher**: Extracts symptoms from natural language text, computes Information Content ($IC$) per phenotype, and ranks candidate diseases by query coverage.
-2. **Disease Search**: Full-text search across disease names, synonyms, CURIEs, and definitions using SQLite FTS5.
+1. **Clinical Symptom Matcher**: Extracts symptoms from natural language text (including negated symptoms such as `"fever, cough, no rash"`), computes Information Content ($IC$) per phenotype, soft-penalizes candidates with conflicting excluded symptoms, and ranks diseases by query coverage.
+2. **Disease Search**: Multi-tiered full-text search across disease names, synonyms, CURIEs, and definitions using SQLite expression indexes and FTS5.
 3. **Entity Inspector**: Displays definitions, scope-grouped synonyms, cross-references (MeSH, ICD-10, OMIM, UMLS, NCI), and hierarchical parent/child trees.
 4. **Knowledge Base Statistics**: Dataset provenance, release dates, SHA-256 checksums, and namespace distribution.
+
+### Security & Hardening
+
+- **Web & Static UI**: HTML output escaping (`escapeHtml`), delegated `data-disease-id` event handling, `Object.hasOwn` prototype guards, and `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy` headers.
+- **API & CLI**: Parameterized SQLite queries, bounded query/ID/POST payload limits with structured `400`/`413`/`500` JSON error responses, `http`/`https`-only download URL validation with timeouts, and a 512 MB tarfile extraction size cap.
 
 ---
 
@@ -300,7 +305,7 @@ python3 scripts/benchmark.py
 ## Test Suite
 
 ```bash
-python3 -m unittest discover -s tests -v
+PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
 ---

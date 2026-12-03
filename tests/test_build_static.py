@@ -38,6 +38,10 @@ class TestBuildStatic(unittest.TestCase):
             html = (out_dir / "index.html").read_text(encoding="utf-8")
             self.assertIn('<script src="static-api.js"></script>', html)
 
+            static_js = (out_dir / "static-api.js").read_text(encoding="utf-8")
+            self.assertIn("Object.hasOwn(", static_js)
+            self.assertIn("NEGATION_PREFIX", static_js)
+
             stats = json.loads((out_dir / "data" / "stats.json").read_text(encoding="utf-8"))
             self.assertIn("counts", stats)
             self.assertGreater(stats["counts"]["diseases"], 0)

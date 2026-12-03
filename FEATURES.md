@@ -7,7 +7,7 @@ A comprehensive roadmap of potential capabilities to expand the Findotype Python
 ## 1. Clinical & Phenotypic Intelligence
 
 - [ ] Add HPO DAG semantic similarity algorithms (Resnik, Lin, Schlicker Information Content similarity) between patient phenotype profiles and diseases.
-- [ ] Implement negative phenotype filtering (`"fever, cough, NO rash"`) to actively penalize and exclude diseases featuring absent symptoms.
+- [x] Implement negative phenotype filtering (`"fever, cough, NO rash"`) to soft-penalize diseases featuring absent symptoms.
 - [ ] Support age-of-onset phenotype weighting (e.g., congenital, pediatric, adult, late-onset) using HPO onset terms (`HP:0003577`).
 - [ ] Support mode-of-inheritance filtering (e.g., autosomal dominant, autosomal recessive, X-linked) using HPO inheritance terms (`HP:0000005`).
 - [ ] Implement symptom severity/frequency weighting (e.g., frequent >79%, occasional 30-79%, very rare <30%) from HPO annotations.

@@ -66,9 +66,11 @@ Findotype is a modular, high-performance offline disease ontology backend and se
 | **`db`** | [`src/findotype/db/`](/src/findotype/db/) | DDL schema, performance PRAGMAs (WAL, memory cache, memory temp store), FTS5 virtual table, and connection management. |
 | **`ontology`** | [`src/findotype/ontology/`](/src/findotype/ontology/) | Bidirectional CURIE converters (`uri_to_curie`, `curie_to_uri`), synonym scope normalizers, cross-reference parsers. |
 | **`importers`** | [`src/findotype/importers/`](/src/findotype/importers/) | Strict input validation, cryptographic hashing, and transactional batch loading of OBO-JSON graphs. |
-| **`repositories`**| [`src/findotype/repositories/`](/src/findotype/repositories/) | Data access layer: indexed Lookups, recursive CTE graph traversals (`get_ancestors`, `get_descendants`), and multi-tiered FTS5 searches. |
-| **`services`** | [`src/findotype/services/`](/src/findotype/services/) | High-level `Findotype` public facade with context manager lifecycle. |
-| **`cli`** | [`src/findotype/cli/`](/src/findotype/cli/) | CLI commands (`download`, `validate`, `import`, `stats`, `search`, `inspect`) with formatted tables and `--json` support. |
+| **`repositories`**| [`src/findotype/repositories/`](/src/findotype/repositories/) | Data access layer: indexed lookups with bounded in-memory caching, recursive CTE graph traversals (`get_ancestors`, `get_descendants`), and multi-tiered FTS5 searches. |
+| **`services`** | [`src/findotype/services/`](/src/findotype/services/) | High-level `Findotype` public facade with context manager lifecycle, `SymptomParser` (with negation support), and batched `PhenotypeMatcher`. |
+| **`server`** | [`src/findotype/server/`](/src/findotype/server/) | Zero-dependency `ThreadingHTTPServer`, accessible monochrome Web UI, OpenAPI 3.0.3 spec, Swagger UI, security headers, and bounded input validation. |
+| **`cli`** | [`src/findotype/cli/`](/src/findotype/cli/) | CLI commands (`serve`, `download-db`, `download`, `validate`, `import`, `import-hpo`, `stats`, `search`, `inspect`, `match`) with `--json` support. |
+| **`static`** | [`scripts/build_static.py`](/scripts/build_static.py) | Static site generator exporting sharded JSON bundles and `static-api.js` for zero-backend hosting (e.g., Render Static Site). |
 
 ---
 
@@ -79,7 +81,7 @@ Rather than a single flat table or disease-specific column assumptions, Findotyp
 
 1. **`entities`**:
    - Stores terms across all namespaces (`DOID`, `CHEBI`, `UBERON`, `HP`, `NCBITaxon`, `SYMP`, `SO`, etc.).
-   - Indexed on `id`, `name`, `namespace`, and `is_obsolete`.
+   - Indexed on `id`, `name`, `LOWER(name)`, `namespace`, and `is_obsolete`.
 2. **`definitions`**:
    - Formal descriptions and source citation arrays (PMID, URLs, ISBN).
 3. **`synonyms`**:

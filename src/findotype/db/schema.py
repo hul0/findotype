@@ -94,6 +94,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS disease_fts USING fts5(
 
 -- Performance Indexes
 CREATE INDEX IF NOT EXISTS idx_entities_name ON entities(name);
+CREATE INDEX IF NOT EXISTS idx_entities_name_lower ON entities(LOWER(name));
 CREATE INDEX IF NOT EXISTS idx_entities_ns ON entities(namespace);
 CREATE INDEX IF NOT EXISTS idx_entities_obs ON entities(is_obsolete);
 
@@ -101,6 +102,7 @@ CREATE INDEX IF NOT EXISTS idx_definitions_entity ON definitions(entity_id);
 
 CREATE INDEX IF NOT EXISTS idx_synonyms_entity ON synonyms(entity_id);
 CREATE INDEX IF NOT EXISTS idx_synonyms_text ON synonyms(synonym);
+CREATE INDEX IF NOT EXISTS idx_synonyms_text_lower ON synonyms(LOWER(synonym));
 
 CREATE INDEX IF NOT EXISTS idx_xrefs_entity ON cross_references(entity_id);
 CREATE INDEX IF NOT EXISTS idx_xrefs_db_acc ON cross_references(db, accession);
@@ -114,6 +116,7 @@ CREATE INDEX IF NOT EXISTS idx_alt_ids_entity ON alt_ids(entity_id);
 CREATE INDEX IF NOT EXISTS idx_rel_sub_pred ON relationships(subject_id, predicate_id);
 CREATE INDEX IF NOT EXISTS idx_rel_obj_pred ON relationships(object_id, predicate_id);
 CREATE INDEX IF NOT EXISTS idx_rel_pred ON relationships(predicate_id);
+CREATE INDEX IF NOT EXISTS idx_rel_pred_label ON relationships(predicate_label);
 
 -- Views for developer convenience
 CREATE VIEW IF NOT EXISTS v_diseases AS

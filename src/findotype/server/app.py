@@ -16,6 +16,13 @@ _thread_local = threading.local()
 MAX_POST_BODY_BYTES = 65536
 MAX_QUERY_LIMIT = 100
 MAX_TRAVERSAL_DEPTH = 200
+MAX_QUERY_TEXT_LEN = 1000
+MAX_DISEASE_ID_LEN = 128
+MATCH_DISCLAIMER = (
+    "Phenotype overlap scores indicate ontology symptom concordance, "
+    "NOT clinical diagnostic probability or medical diagnosis. "
+    "Consult a qualified healthcare professional."
+)
 
 
 def _parse_int_param(raw: Any, default: int, minimum: int = 1, maximum: int = MAX_QUERY_LIMIT) -> int:
@@ -26,6 +33,50 @@ def _parse_int_param(raw: Any, default: int, minimum: int = 1, maximum: int = MA
         raise ValueError("Boolean is not a valid integer parameter")
     value = int(raw)
     return max(minimum, min(maximum, value))
+
+
+def _build_match_response(engine: Findotype, symptoms: Any, limit: int) -> Dict[str, Any]:
+    """Run phenotype extraction and matching and format the JSON response payload."""
+    extracted = engine.extract_symptoms(symptoms)
+    results = engine.match_phenotypes(symptoms, limit=limit)
+    return {
+        "query": symptoms if isinstance(symptoms, str) else ", ".join(symptoms),
+        "disclaimer": MATCH_DISCLAIMER,
+        "extracted_phenotypes": [
+            {
+                "term_id": s.matched_term_id,
+                "term_name": s.matched_term_name,
+                "raw_text": s.raw_query_text,
+                "information_content": s.information_content,
+                "negated": s.negated,
+            }
+            for s in extracted
+        ],
+        "candidate_diseases": [
+            {
+                "disease_id": r.disease_id,
+                "disease_name": r.disease_name,
+                "score": r.score,
+                "query_coverage_pct": r.query_coverage_pct,
+                "matched_count": r.matched_count,
+                "total_query_count": r.total_query_count,
+                "matched_phenotypes": [
+                    {"id": p.id, "name": p.name, "ic": p.ic, "source": p.source}
+                    for p in r.matched_phenotypes
+                ],
+                "unmatched_phenotypes": [
+                    {"id": p.id, "name": p.name, "ic": p.ic}
+                    for p in r.unmatched_phenotypes
+                ],
+                "excluded_phenotypes": [
+                    {"id": p.id, "name": p.name, "ic": p.ic, "source": p.source}
+                    for p in r.excluded_phenotypes
+                ],
+                "definition": r.disease_definition,
+            }
+            for r in results
+        ],
+    }
 
 # Swagger UI HTML Template referencing standard CDN distribution
 SWAGGER_UI_HTML = """<!DOCTYPE html>
@@ -83,6 +134,12 @@ class FindotypeRequestHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com; "
+            "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:;",
+        )
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
@@ -98,6 +155,12 @@ class FindotypeRequestHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com; "
+            "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:;",
+        )
         self.end_headers()
         self.wfile.write(payload)
 
@@ -110,7 +173,15 @@ class FindotypeRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:
-        """Handle GET requests."""
+        """Handle GET requests with global error boundary."""
+        try:
+            self._handle_get()
+        except Exception:
+            logger.exception("Unhandled error during GET %s", self.path)
+            self._send_json({"error": "Internal server error"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _handle_get(self) -> None:
+        """Dispatch GET requests."""
         parsed_url = urllib.parse.urlparse(self.path)
         path = parsed_url.path.rstrip("/")
         query_params = urllib.parse.parse_qs(parsed_url.query)
@@ -182,6 +253,9 @@ class FindotypeRequestHandler(BaseHTTPRequestHandler):
             if not q:
                 self._send_json({"error": "Missing query parameter 'q'"}, status=HTTPStatus.BAD_REQUEST)
                 return
+            if len(q) > MAX_QUERY_TEXT_LEN:
+                self._send_json({"error": "Query parameter 'q' exceeds maximum length"}, status=HTTPStatus.BAD_REQUEST)
+                return
             try:
                 limit = _parse_int_param(query_params.get("limit", ["20"])[0], default=20)
             except ValueError:
@@ -204,52 +278,15 @@ class FindotypeRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/match":
             symptoms = query_params.get("symptoms", [""])[0].strip()
+            if len(symptoms) > MAX_QUERY_TEXT_LEN:
+                self._send_json({"error": "Query parameter 'symptoms' exceeds maximum length"}, status=HTTPStatus.BAD_REQUEST)
+                return
             try:
                 limit = _parse_int_param(query_params.get("limit", ["10"])[0], default=10)
             except ValueError:
                 self._send_json({"error": "Invalid 'limit' parameter; must be an integer"}, status=HTTPStatus.BAD_REQUEST)
                 return
-            extracted = engine.extract_symptoms(symptoms)
-            results = engine.match_phenotypes(symptoms, limit=limit)
-            disclaimer = (
-                "Phenotype overlap scores indicate ontology symptom concordance, "
-                "NOT clinical diagnostic probability or medical diagnosis. "
-                "Consult a qualified healthcare professional."
-            )
-            data = {
-                "query": symptoms,
-                "disclaimer": disclaimer,
-                "extracted_phenotypes": [
-                    {
-                        "term_id": s.matched_term_id,
-                        "term_name": s.matched_term_name,
-                        "raw_text": s.raw_query_text,
-                        "information_content": s.information_content,
-                    }
-                    for s in extracted
-                ],
-                "candidate_diseases": [
-                    {
-                        "disease_id": r.disease_id,
-                        "disease_name": r.disease_name,
-                        "score": r.score,
-                        "query_coverage_pct": r.query_coverage_pct,
-                        "matched_count": r.matched_count,
-                        "total_query_count": r.total_query_count,
-                        "matched_phenotypes": [
-                            {"id": p.id, "name": p.name, "ic": p.ic, "source": p.source}
-                            for p in r.matched_phenotypes
-                        ],
-                        "unmatched_phenotypes": [
-                            {"id": p.id, "name": p.name, "ic": p.ic}
-                            for p in r.unmatched_phenotypes
-                        ],
-                        "definition": r.disease_definition,
-                    }
-                    for r in results
-                ],
-            }
-            self._send_json(data)
+            self._send_json(_build_match_response(engine, symptoms, limit))
             return
 
         # /api/diseases/{id} and subpaths
@@ -257,6 +294,9 @@ class FindotypeRequestHandler(BaseHTTPRequestHandler):
             subpath = path[len("/api/diseases/"):]
             parts = subpath.split("/")
             disease_id = urllib.parse.unquote(parts[0])
+            if not disease_id or len(disease_id) > MAX_DISEASE_ID_LEN:
+                self._send_json({"error": "Invalid disease identifier"}, status=HTTPStatus.BAD_REQUEST)
+                return
 
             if len(parts) == 1:
                 # Full disease details
@@ -373,7 +413,15 @@ class FindotypeRequestHandler(BaseHTTPRequestHandler):
         self._send_json({"error": f"Path not found: {path}"}, status=HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:
-        """Handle POST requests (e.g. /api/match with JSON body)."""
+        """Handle POST requests with global error boundary."""
+        try:
+            self._handle_post()
+        except Exception:
+            logger.exception("Unhandled error during POST %s", self.path)
+            self._send_json({"error": "Internal server error"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _handle_post(self) -> None:
+        """Dispatch POST requests (e.g. /api/match with JSON body)."""
         parsed_url = urllib.parse.urlparse(self.path)
         path = parsed_url.path.rstrip("/")
 
@@ -408,53 +456,16 @@ class FindotypeRequestHandler(BaseHTTPRequestHandler):
             if not isinstance(symptoms, (str, list)) or not symptoms:
                 self._send_json({"error": "Missing or invalid 'symptoms' in JSON body"}, status=HTTPStatus.BAD_REQUEST)
                 return
+            if isinstance(symptoms, str) and len(symptoms) > MAX_QUERY_TEXT_LEN:
+                self._send_json({"error": "'symptoms' exceeds maximum length"}, status=HTTPStatus.BAD_REQUEST)
+                return
             try:
                 limit = _parse_int_param(payload.get("limit", 10), default=10)
             except ValueError:
                 self._send_json({"error": "Invalid 'limit' in JSON body; must be an integer"}, status=HTTPStatus.BAD_REQUEST)
                 return
 
-            extracted = engine.extract_symptoms(symptoms)
-            results = engine.match_phenotypes(symptoms, limit=limit)
-            disclaimer = (
-                "Phenotype overlap scores indicate ontology symptom concordance, "
-                "NOT clinical diagnostic probability or medical diagnosis. "
-                "Consult a qualified healthcare professional."
-            )
-            data = {
-                "query": symptoms if isinstance(symptoms, str) else ", ".join(symptoms),
-                "disclaimer": disclaimer,
-                "extracted_phenotypes": [
-                    {
-                        "term_id": s.matched_term_id,
-                        "term_name": s.matched_term_name,
-                        "raw_text": s.raw_query_text,
-                        "information_content": s.information_content,
-                    }
-                    for s in extracted
-                ],
-                "candidate_diseases": [
-                    {
-                        "disease_id": r.disease_id,
-                        "disease_name": r.disease_name,
-                        "score": r.score,
-                        "query_coverage_pct": r.query_coverage_pct,
-                        "matched_count": r.matched_count,
-                        "total_query_count": r.total_query_count,
-                        "matched_phenotypes": [
-                            {"id": p.id, "name": p.name, "ic": p.ic, "source": p.source}
-                            for p in r.matched_phenotypes
-                        ],
-                        "unmatched_phenotypes": [
-                            {"id": p.id, "name": p.name, "ic": p.ic}
-                            for p in r.unmatched_phenotypes
-                        ],
-                        "definition": r.disease_definition,
-                    }
-                    for r in results
-                ],
-            }
-            self._send_json(data)
+            self._send_json(_build_match_response(engine, symptoms, limit))
             return
 
         self._send_json({"error": f"Path not found: {path}"}, status=HTTPStatus.NOT_FOUND)

@@ -71,7 +71,25 @@ STATIC_API_JS = r"""(function () {
 
   async function getSearchIndex() {
     if (!cache.searchIndex) {
-      cache.searchIndex = await fetchJson("data/search-index.json");
+      const raw = await fetchJson("data/search-index.json");
+      cache.searchIndex = raw.map(([id, name, definition, synonyms]) => {
+        const idLower = id.toLowerCase();
+        const nameLower = name.toLowerCase();
+        const defLower = definition ? definition.toLowerCase() : "";
+        const syns = synonyms || [];
+        const synsLower = syns.map((s) => s.toLowerCase());
+        return {
+          id,
+          name,
+          definition,
+          idLower,
+          nameLower,
+          defLower,
+          syns,
+          synsLower,
+          combinedLower: `${nameLower} ${defLower} ${synsLower.join(" ")}`,
+        };
+      });
     }
     return cache.searchIndex;
   }
@@ -85,7 +103,14 @@ STATIC_API_JS = r"""(function () {
 
   async function getPhenotypeIndex() {
     if (!cache.phenotypeIndex) {
-      cache.phenotypeIndex = await fetchJson("data/phenotype-index.json");
+      const raw = await fetchJson("data/phenotype-index.json");
+      raw.symptoms = (raw.symptoms || []).map((sym) => ({
+        ...sym,
+        idLower: sym.id.toLowerCase(),
+        nameLower: sym.name.toLowerCase(),
+        synsLower: (sym.syns || []).map((s) => s.toLowerCase()),
+      }));
+      cache.phenotypeIndex = raw;
     }
     return cache.phenotypeIndex;
   }
@@ -93,7 +118,7 @@ STATIC_API_JS = r"""(function () {
   async function getDisease(rawId) {
     let id = rawId.trim();
     const altIds = await getAltIds();
-    if (altIds[id]) {
+    if (Object.hasOwn(altIds, id)) {
       id = altIds[id];
     }
     const shard = shardForId(id);
@@ -101,7 +126,7 @@ STATIC_API_JS = r"""(function () {
       cache.shards.set(shard, await fetchJson(`data/diseases/${shard}.json`));
     }
     const bucket = cache.shards.get(shard);
-    return bucket[id] || null;
+    return Object.hasOwn(bucket, id) ? bucket[id] : null;
   }
 
   function searchDiseases(index, query, limit) {
@@ -111,10 +136,7 @@ STATIC_API_JS = r"""(function () {
     const matches = [];
 
     for (const entry of index) {
-      const [id, name, definition, synonyms] = entry;
-      const idLower = id.toLowerCase();
-      const nameLower = name.toLowerCase();
-      const defLower = definition ? definition.toLowerCase() : "";
+      const { id, name, definition, idLower, nameLower, defLower, syns, synsLower, combinedLower } = entry;
 
       let matchType = null;
       let matchedText = name;
@@ -134,16 +156,14 @@ STATIC_API_JS = r"""(function () {
         rankScore = 800 - Math.min(nameLower.length, 100);
       } else {
         let synMatch = null;
-        if (synonyms && synonyms.length) {
-          for (const s of synonyms) {
-            const sl = s.toLowerCase();
-            if (sl === q) {
-              synMatch = { text: s, score: 750 };
-              break;
-            }
-            if (sl.includes(q) && (!synMatch || synMatch.score < 650)) {
-              synMatch = { text: s, score: 650 };
-            }
+        for (let i = 0; i < synsLower.length; i++) {
+          const sl = synsLower[i];
+          if (sl === q) {
+            synMatch = { text: syns[i], score: 750 };
+            break;
+          }
+          if (sl.includes(q) && (!synMatch || synMatch.score < 650)) {
+            synMatch = { text: syns[i], score: 650 };
           }
         }
         if (synMatch) {
@@ -159,8 +179,7 @@ STATIC_API_JS = r"""(function () {
           matchedText = name;
           rankScore = 400;
         } else if (tokens.length > 1) {
-          const combined = `${nameLower} ${defLower} ${(synonyms || []).join(" ").toLowerCase()}`;
-          if (tokens.every((t) => combined.includes(t))) {
+          if (tokens.every((t) => combinedLower.includes(t))) {
             matchType = "DEFINITION";
             matchedText = name;
             rankScore = 300;
@@ -205,6 +224,7 @@ STATIC_API_JS = r"""(function () {
     /\bchronic\b/gi,
   ];
   const STOP_WORDS = new Set(["i", "have", "a", "an", "the", "in", "my", "is", "and"]);
+  const NEGATION_PREFIX = /^(?:no|not|without|absent|denies)\s+/i;
 
   function extractPhrases(text) {
     let cleaned = text.toLowerCase();
@@ -214,9 +234,14 @@ STATIC_API_JS = r"""(function () {
     const rawParts = cleaned.split(/[,;\n.+\-•]+/);
     const phrases = [];
     for (const part of rawParts) {
-      const p = part.replace(/[^\w\s-]/g, "").trim();
+      let p = part.replace(/[^\w\s-]/g, "").trim();
+      let negated = false;
+      if (NEGATION_PREFIX.test(p)) {
+        negated = true;
+        p = p.replace(NEGATION_PREFIX, "").trim();
+      }
       if (p.length >= 2 && !STOP_WORDS.has(p)) {
-        phrases.push(p);
+        phrases.push({ phrase: p, negated });
       }
     }
     return phrases;
@@ -227,22 +252,20 @@ STATIC_API_JS = r"""(function () {
     const extracted = [];
     const seenTerms = new Set();
 
-    for (const phrase of phrases) {
+    for (const { phrase, negated } of phrases) {
       let best = null;
       for (const sym of index.symptoms) {
-        const nameLower = sym.name.toLowerCase();
-        if (nameLower === phrase || sym.id.toLowerCase() === phrase) {
+        if (sym.nameLower === phrase || sym.idLower === phrase) {
           best = sym;
           break;
         }
-        if (!best && sym.syns.some((s) => s.toLowerCase() === phrase)) {
+        if (!best && sym.synsLower.some((s) => s === phrase)) {
           best = sym;
         }
       }
       if (!best) {
         for (const sym of index.symptoms) {
-          const nameLower = sym.name.toLowerCase();
-          if (nameLower.includes(phrase) || sym.syns.some((s) => s.toLowerCase().includes(phrase))) {
+          if (sym.nameLower.includes(phrase) || sym.synsLower.some((s) => s.includes(phrase))) {
             best = sym;
             break;
           }
@@ -250,21 +273,30 @@ STATIC_API_JS = r"""(function () {
       }
       if (best && !seenTerms.has(best.id)) {
         seenTerms.add(best.id);
-        extracted.push({ sym: best, raw: phrase });
+        extracted.push({ sym: best, raw: phrase, negated });
       }
     }
 
-    if (extracted.length === 0) {
+    const positiveExtracted = extracted.filter((e) => !e.negated);
+    const negatedExtracted = extracted.filter((e) => e.negated);
+
+    if (positiveExtracted.length === 0) {
       return {
         query,
         disclaimer:
           "Phenotype overlap scores indicate ontology symptom concordance, NOT clinical diagnostic probability or medical diagnosis. Consult a qualified healthcare professional.",
-        extracted_phenotypes: [],
+        extracted_phenotypes: extracted.map(({ sym, raw, negated }) => ({
+          term_id: sym.id,
+          term_name: sym.name,
+          raw_text: raw,
+          information_content: sym.ic,
+          negated,
+        })),
         candidate_diseases: [],
       };
     }
 
-    const totalQueryIc = extracted.reduce((acc, item) => acc + item.sym.ic, 0) || 1;
+    const totalQueryIc = positiveExtracted.reduce((acc, item) => acc + item.sym.ic, 0) || 1;
     const diseaseHits = new Map();
 
     for (const { sym } of extracted) {
@@ -279,16 +311,25 @@ STATIC_API_JS = r"""(function () {
       }
     }
 
+    const candidateDoids = new Set();
+    for (const { sym } of positiveExtracted) {
+      for (const [did] of sym.matches) {
+        candidateDoids.add(did);
+      }
+    }
+
     const candidates = [];
-    for (const [did, symMap] of diseaseHits.entries()) {
-      const dInfo = index.diseases[did];
-      if (!dInfo) continue;
+    for (const did of candidateDoids) {
+      const symMap = diseaseHits.get(did);
+      const dInfo = Object.hasOwn(index.diseases, did) ? index.diseases[did] : null;
+      if (!dInfo || !symMap) continue;
 
       const matched = [];
       const unmatched = [];
+      const excluded = [];
       let matchedIc = 0;
 
-      for (const { sym } of extracted) {
+      for (const { sym } of positiveExtracted) {
         if (symMap.has(sym.id)) {
           matched.push({
             id: sym.id,
@@ -306,22 +347,39 @@ STATIC_API_JS = r"""(function () {
         }
       }
 
+      for (const { sym } of negatedExtracted) {
+        if (symMap.has(sym.id)) {
+          excluded.push({
+            id: sym.id,
+            name: sym.name,
+            ic: sym.ic,
+            source: symMap.get(sym.id),
+          });
+        }
+      }
+
       const coverage = Math.round((matchedIc / totalQueryIc) * 1000) / 10;
+      let score = (matchedIc / totalQueryIc) * (0.5 + 0.5 * (matched.length / positiveExtracted.length));
+      if (excluded.length > 0) {
+        score *= 0.25;
+      }
       candidates.push({
         disease_id: did,
         disease_name: dInfo[0],
-        score: Math.round(matchedIc * 1000) / 1000,
+        score: Math.round(score * 100) / 100,
         query_coverage_pct: coverage,
         matched_count: matched.length,
-        total_query_count: extracted.length,
+        total_query_count: positiveExtracted.length,
         matched_phenotypes: matched,
         unmatched_phenotypes: unmatched,
+        excluded_phenotypes: excluded,
         definition: dInfo[1] || null,
       });
     }
 
     candidates.sort(
       (a, b) =>
+        a.excluded_phenotypes.length - b.excluded_phenotypes.length ||
         b.matched_count - a.matched_count ||
         b.score - a.score ||
         a.disease_name.localeCompare(b.disease_name)
@@ -331,11 +389,12 @@ STATIC_API_JS = r"""(function () {
       query,
       disclaimer:
         "Phenotype overlap scores indicate ontology symptom concordance, NOT clinical diagnostic probability or medical diagnosis. Consult a qualified healthcare professional.",
-      extracted_phenotypes: extracted.map(({ sym, raw }) => ({
+      extracted_phenotypes: extracted.map(({ sym, raw, negated }) => ({
         term_id: sym.id,
         term_name: sym.name,
         raw_text: raw,
         information_content: sym.ic,
+        negated,
       })),
       candidate_diseases: candidates.slice(0, limit),
     };

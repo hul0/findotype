@@ -83,6 +83,15 @@ class TestCLI(unittest.TestCase):
             ret = main(["download-db", "--url", "http://127.0.0.1:99999/nonexistent.tar.gz", "--json"])
         self.assertEqual(ret, 1)
 
+    def test_cli_download_rejects_non_http_scheme(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            ret = main(["download-db", "--url", "file:///etc/passwd", "--json"])
+        self.assertEqual(ret, 1)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["status"], "error")
+        self.assertIn("Unsupported or invalid download URL scheme", payload["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

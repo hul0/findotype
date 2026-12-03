@@ -506,6 +506,18 @@ def get_openapi_spec() -> Dict[str, Any]:
                                             },
                                         },
                                     },
+                                    "excluded_phenotypes": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "id": {"type": "string"},
+                                                "name": {"type": "string"},
+                                                "ic": {"type": "number"},
+                                                "source": {"type": "string"},
+                                            },
+                                        },
+                                    },
                                     "definition": {"type": "string", "nullable": True},
                                 },
                             },

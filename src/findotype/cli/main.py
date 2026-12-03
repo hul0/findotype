@@ -3,12 +3,44 @@ import json
 import shutil
 import sys
 import tarfile
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import List, Optional
 
 from findotype.config import DEFAULT_DB_PATH, DEFAULT_DOID_URL
 from findotype.services.ontology_service import Findotype
+
+USER_AGENT = "Findotype/1.0.0 (offline disease ontology backend)"
+DOWNLOAD_TIMEOUT_SECONDS = 60
+MAX_DB_ARCHIVE_BYTES = 512 * 1024 * 1024  # 512 MB safety cap for extracted DB
+
+
+def _validate_download_url(url: str) -> None:
+    """Ensure download URL uses an explicit http or https scheme with a valid host."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"Unsupported or invalid download URL scheme: {url}")
+
+
+def _stream_download(url: str, dest_path: Path, show_progress: bool, timeout: int = DOWNLOAD_TIMEOUT_SECONDS) -> None:
+    """Stream an HTTP(S) download to ``dest_path`` with optional progress output."""
+    _validate_download_url(url)
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as response, open(dest_path, "wb") as out_file:
+        total_size = int(response.info().get("Content-Length", 0))
+        downloaded = 0
+        block_size = 65536
+        while True:
+            buffer = response.read(block_size)
+            if not buffer:
+                break
+            downloaded += len(buffer)
+            out_file.write(buffer)
+            if show_progress and total_size > 0:
+                percent = downloaded * 100 / total_size
+                sys.stdout.write(f"\rProgress: {percent:5.1f}% ({_format_size(downloaded)})")
+                sys.stdout.flush()
 
 
 def _format_size(num_bytes: int) -> str:
@@ -36,42 +68,28 @@ def cmd_download_db(args) -> int:
         print(f"Source URL:  {url}")
         print(f"Destination: {dest_path.resolve()}")
 
+    temp_tar = dest_path.parent / f"temp_{tag}.tar.gz"
     try:
-        req = urllib.request.Request(
-            url,
-            headers={"User-Agent": "Findotype/1.0.0 (offline disease ontology backend)"},
-        )
-        temp_tar = dest_path.parent / f"temp_{tag}.tar.gz"
-        with urllib.request.urlopen(req) as response, open(temp_tar, "wb") as out_file:
-            total_size = int(response.info().get("Content-Length", 0))
-            downloaded = 0
-            block_size = 65536
-
-            while True:
-                buffer = response.read(block_size)
-                if not buffer:
-                    break
-                downloaded += len(buffer)
-                out_file.write(buffer)
-                if not args.json and total_size > 0:
-                    percent = downloaded * 100 / total_size
-                    sys.stdout.write(f"\rProgress: {percent:5.1f}% ({_format_size(downloaded)})")
-                    sys.stdout.flush()
+        _stream_download(url, temp_tar, show_progress=not args.json)
 
         if not args.json:
             print("\nExtracting database archive...")
 
+        extracted_db = False
         with tarfile.open(temp_tar, "r:gz") as tar:
             for member in tar.getmembers():
-                if member.name.endswith(".db"):
+                if member.isfile() and member.name.endswith(".db"):
+                    if member.size > MAX_DB_ARCHIVE_BYTES:
+                        raise ValueError(f"Database archive member exceeds maximum allowed size ({member.size} bytes)")
                     f = tar.extractfile(member)
                     if f:
                         with open(dest_path, "wb") as dest_f:
                             shutil.copyfileobj(f, dest_f)
+                        extracted_db = True
                     break
 
-        if temp_tar.exists():
-            temp_tar.unlink()
+        if not extracted_db:
+            raise ValueError("Archive did not contain a .db file")
 
         if not args.json:
             print(f"Database ready: {dest_path.resolve()} ({_format_size(dest_path.stat().st_size)})\n")
@@ -88,6 +106,9 @@ def cmd_download_db(args) -> int:
         else:
             print(f"\nError downloading database: {e}", file=sys.stderr)
         return 1
+    finally:
+        if temp_tar.exists():
+            temp_tar.unlink()
 
 
 def cmd_download(args) -> int:
@@ -101,26 +122,7 @@ def cmd_download(args) -> int:
         print(f"Destination: {dest_path.resolve()}")
 
     try:
-        # Standard library download with user-agent
-        req = urllib.request.Request(
-            url,
-            headers={"User-Agent": "Findotype/1.0.0 (offline disease ontology backend)"},
-        )
-        with urllib.request.urlopen(req) as response, open(dest_path, "wb") as out_file:
-            total_size = int(response.info().get("Content-Length", 0))
-            downloaded = 0
-            block_size = 65536
-
-            while True:
-                buffer = response.read(block_size)
-                if not buffer:
-                    break
-                downloaded += len(buffer)
-                out_file.write(buffer)
-                if not args.json and total_size > 0:
-                    percent = downloaded * 100 / total_size
-                    sys.stdout.write(f"\rProgress: {percent:5.1f}% ({_format_size(downloaded)})")
-                    sys.stdout.flush()
+        _stream_download(url, dest_path, show_progress=not args.json)
 
         if not args.json:
             print(f"\nDownload complete! File saved: {dest_path.resolve()} ({_format_size(dest_path.stat().st_size)})")

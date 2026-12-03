@@ -13,6 +13,7 @@ class ExtractedSymptom:
     confidence: float = 1.0
     information_content: float = 1.0  # Statistical rarity / specificity (IC)
     synonym_ids: List[str] = field(default_factory=list)  # Alternative vocabulary IDs, e.g. ['SYMP:0000613']
+    negated: bool = False  # True when user specified absence (e.g. 'no rash')
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,7 @@ class PhenotypeMatchResult:
     total_query_count: int  # e.g. 3
     matched_phenotypes: List[MatchedPhenotype] = field(default_factory=list)
     unmatched_phenotypes: List[MatchedPhenotype] = field(default_factory=list)
+    excluded_phenotypes: List[MatchedPhenotype] = field(default_factory=list)
     disease_definition: Optional[str] = None
 
     @property

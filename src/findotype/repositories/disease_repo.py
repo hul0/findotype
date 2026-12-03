@@ -16,31 +16,40 @@ class DiseaseRepository:
 
     def __init__(self, connection: sqlite3.Connection):
         self.conn = connection
+        self._resolve_cache: dict[str, Optional[str]] = {}
+        self._disease_cache: dict[str, Optional[Disease]] = {}
 
     def _resolve_entity_id(self, identifier: str) -> Optional[str]:
         """Resolve a DOID or alternate ID to the canonical primary entity ID."""
         norm_id = normalize_identifier(identifier)
+        if norm_id in self._resolve_cache:
+            return self._resolve_cache[norm_id]
+
         cursor = self.conn.cursor()
 
         # Check direct entity ID
         cursor.execute("SELECT id FROM entities WHERE id = ? LIMIT 1;", (norm_id,))
         row = cursor.fetchone()
         if row:
-            return row["id"]
+            resolved = row["id"]
+        else:
+            # Check alternative ID mapping
+            cursor.execute("SELECT entity_id FROM alt_ids WHERE alt_id = ? LIMIT 1;", (norm_id,))
+            row = cursor.fetchone()
+            resolved = row["entity_id"] if row else None
 
-        # Check alternative ID mapping
-        cursor.execute("SELECT entity_id FROM alt_ids WHERE alt_id = ? LIMIT 1;", (norm_id,))
-        row = cursor.fetchone()
-        if row:
-            return row["entity_id"]
-
-        return None
+        if len(self._resolve_cache) >= 2048:
+            self._resolve_cache.clear()
+        self._resolve_cache[norm_id] = resolved
+        return resolved
 
     def get_by_id(self, identifier: str) -> Optional[Disease]:
         """Retrieve a complete Disease record by primary ID or alternative ID."""
         primary_id = self._resolve_entity_id(identifier)
         if not primary_id:
             return None
+        if primary_id in self._disease_cache:
+            return self._disease_cache[primary_id]
 
         cursor = self.conn.cursor()
         cursor.execute(
@@ -111,7 +120,7 @@ class DiseaseRepository:
         )
         alt_ids = [alt_row["alt_id"] for alt_row in cursor.fetchall()]
 
-        return Disease(
+        disease = Disease(
             id=row["id"],
             name=row["name"],
             uri=row["uri"],
@@ -125,6 +134,10 @@ class DiseaseRepository:
             subsets=subsets,
             alt_ids=alt_ids,
         )
+        if len(self._disease_cache) >= 512:
+            self._disease_cache.clear()
+        self._disease_cache[primary_id] = disease
+        return disease
 
     def get_by_name(self, name: str) -> Optional[Disease]:
         """Retrieve a disease by exact name (case-insensitive)."""
@@ -215,23 +228,12 @@ class DiseaseRepository:
             for row in cursor.fetchall()
         ]
 
-    def get_parents(self, identifier: str, predicate: str = "is_a") -> List[HierarchyNode]:
-        """Retrieve direct 1-hop parent terms (is_a or specific predicate)."""
-        primary_id = self._resolve_entity_id(identifier)
-        if not primary_id:
-            return []
-
+    def _fetch_direct_hierarchy(
+        self, query: str, primary_id: str, predicate: str
+    ) -> List[HierarchyNode]:
+        """Execute a direct 1-hop hierarchy query and map rows to HierarchyNode."""
         cursor = self.conn.cursor()
-        cursor.execute(
-            """
-            SELECT e.id, e.name, r.predicate_id, r.predicate_label
-            FROM relationships r
-            JOIN entities e ON r.object_id = e.id
-            WHERE r.subject_id = ? AND r.predicate_id = ?
-            ORDER BY e.name ASC;
-            """,
-            (primary_id, predicate),
-        )
+        cursor.execute(query, (primary_id, predicate))
         return [
             HierarchyNode(
                 id=row["id"],
@@ -243,14 +245,29 @@ class DiseaseRepository:
             for row in cursor.fetchall()
         ]
 
+    def get_parents(self, identifier: str, predicate: str = "is_a") -> List[HierarchyNode]:
+        """Retrieve direct 1-hop parent terms (is_a or specific predicate)."""
+        primary_id = self._resolve_entity_id(identifier)
+        if not primary_id:
+            return []
+        return self._fetch_direct_hierarchy(
+            """
+            SELECT e.id, e.name, r.predicate_id, r.predicate_label
+            FROM relationships r
+            JOIN entities e ON r.object_id = e.id
+            WHERE r.subject_id = ? AND r.predicate_id = ?
+            ORDER BY e.name ASC;
+            """,
+            primary_id,
+            predicate,
+        )
+
     def get_children(self, identifier: str, predicate: str = "is_a") -> List[HierarchyNode]:
         """Retrieve direct 1-hop child terms (is_a or specific predicate)."""
         primary_id = self._resolve_entity_id(identifier)
         if not primary_id:
             return []
-
-        cursor = self.conn.cursor()
-        cursor.execute(
+        return self._fetch_direct_hierarchy(
             """
             SELECT e.id, e.name, r.predicate_id, r.predicate_label
             FROM relationships r
@@ -258,13 +275,74 @@ class DiseaseRepository:
             WHERE r.object_id = ? AND r.predicate_id = ?
             ORDER BY e.name ASC;
             """,
-            (primary_id, predicate),
+            primary_id,
+            predicate,
         )
+
+    def _traverse_hierarchy(
+        self, identifier: str, direction: str, predicate: str = "is_a", max_depth: int = 50
+    ) -> List[HierarchyNode]:
+        """Traverse ancestors ('up') or descendants ('down') using a cycle-safe recursive CTE."""
+        primary_id = self._resolve_entity_id(identifier)
+        if not primary_id:
+            return []
+
+        if direction == "up":
+            seed_join, seed_where, step_join, step_on = (
+                "r.object_id",
+                "r.subject_id",
+                "r.object_id",
+                "r.subject_id",
+            )
+        else:
+            seed_join, seed_where, step_join, step_on = (
+                "r.subject_id",
+                "r.object_id",
+                "r.subject_id",
+                "r.object_id",
+            )
+
+        cursor = self.conn.cursor()
+        query = f"""
+        WITH RECURSIVE hierarchy_tree(id, name, depth, predicate_id, predicate_label, path) AS (
+            SELECT 
+                e.id,
+                e.name,
+                1 AS depth,
+                r.predicate_id,
+                r.predicate_label,
+                '/' || e.id || '/' AS path
+            FROM relationships r
+            JOIN entities e ON {seed_join} = e.id
+            WHERE {seed_where} = ? AND r.predicate_id = ?
+
+            UNION ALL
+
+            SELECT 
+                e.id,
+                e.name,
+                t.depth + 1,
+                r.predicate_id,
+                r.predicate_label,
+                t.path || e.id || '/'
+            FROM relationships r
+            JOIN entities e ON {step_join} = e.id
+            JOIN hierarchy_tree t ON {step_on} = t.id
+            WHERE r.predicate_id = ?
+              AND t.depth < ?
+              AND t.path NOT LIKE '%/' || e.id || '/%'
+        )
+        SELECT id, name, MIN(depth) as min_depth, predicate_id, predicate_label
+        FROM hierarchy_tree
+        GROUP BY id
+        ORDER BY min_depth ASC, name ASC;
+        """
+        cursor.execute(query, (primary_id, predicate, predicate, max_depth))
         return [
             HierarchyNode(
                 id=row["id"],
                 name=row["name"],
-                depth=1,
+                depth=row["min_depth"],
                 predicate_id=row["predicate_id"],
                 predicate_label=row["predicate_label"],
             )
@@ -274,116 +352,14 @@ class DiseaseRepository:
     def get_ancestors(
         self, identifier: str, predicate: str = "is_a", max_depth: int = 50
     ) -> List[HierarchyNode]:
-        """
-        Recursively retrieve all ancestors up the ontology hierarchy using a CTE with cycle prevention.
-        """
-        primary_id = self._resolve_entity_id(identifier)
-        if not primary_id:
-            return []
-
-        cursor = self.conn.cursor()
-        query = f"""
-        WITH RECURSIVE ancestor_tree(id, name, depth, predicate_id, predicate_label, path) AS (
-            SELECT 
-                e.id,
-                e.name,
-                1 AS depth,
-                r.predicate_id,
-                r.predicate_label,
-                '/' || e.id || '/' AS path
-            FROM relationships r
-            JOIN entities e ON r.object_id = e.id
-            WHERE r.subject_id = ? AND r.predicate_id = ?
-
-            UNION ALL
-
-            SELECT 
-                e.id,
-                e.name,
-                t.depth + 1,
-                r.predicate_id,
-                r.predicate_label,
-                t.path || e.id || '/'
-            FROM relationships r
-            JOIN entities e ON r.object_id = e.id
-            JOIN ancestor_tree t ON r.subject_id = t.id
-            WHERE r.predicate_id = ?
-              AND t.depth < ?
-              AND t.path NOT LIKE '%/' || e.id || '/%'
-        )
-        SELECT id, name, MIN(depth) as min_depth, predicate_id, predicate_label
-        FROM ancestor_tree
-        GROUP BY id
-        ORDER BY min_depth ASC, name ASC;
-        """
-        cursor.execute(query, (primary_id, predicate, predicate, max_depth))
-        return [
-            HierarchyNode(
-                id=row["id"],
-                name=row["name"],
-                depth=row["min_depth"],
-                predicate_id=row["predicate_id"],
-                predicate_label=row["predicate_label"],
-            )
-            for row in cursor.fetchall()
-        ]
+        """Recursively retrieve all ancestors up the ontology hierarchy using a CTE with cycle prevention."""
+        return self._traverse_hierarchy(identifier, "up", predicate=predicate, max_depth=max_depth)
 
     def get_descendants(
         self, identifier: str, predicate: str = "is_a", max_depth: int = 50
     ) -> List[HierarchyNode]:
-        """
-        Recursively retrieve all descendants down the ontology hierarchy using a CTE with cycle prevention.
-        """
-        primary_id = self._resolve_entity_id(identifier)
-        if not primary_id:
-            return []
-
-        cursor = self.conn.cursor()
-        query = f"""
-        WITH RECURSIVE descendant_tree(id, name, depth, predicate_id, predicate_label, path) AS (
-            SELECT 
-                e.id,
-                e.name,
-                1 AS depth,
-                r.predicate_id,
-                r.predicate_label,
-                '/' || e.id || '/' AS path
-            FROM relationships r
-            JOIN entities e ON r.subject_id = e.id
-            WHERE r.object_id = ? AND r.predicate_id = ?
-
-            UNION ALL
-
-            SELECT 
-                e.id,
-                e.name,
-                t.depth + 1,
-                r.predicate_id,
-                r.predicate_label,
-                t.path || e.id || '/'
-            FROM relationships r
-            JOIN entities e ON r.subject_id = e.id
-            JOIN descendant_tree t ON r.object_id = t.id
-            WHERE r.predicate_id = ?
-              AND t.depth < ?
-              AND t.path NOT LIKE '%/' || e.id || '/%'
-        )
-        SELECT id, name, MIN(depth) as min_depth, predicate_id, predicate_label
-        FROM descendant_tree
-        GROUP BY id
-        ORDER BY min_depth ASC, name ASC;
-        """
-        cursor.execute(query, (primary_id, predicate, predicate, max_depth))
-        return [
-            HierarchyNode(
-                id=row["id"],
-                name=row["name"],
-                depth=row["min_depth"],
-                predicate_id=row["predicate_id"],
-                predicate_label=row["predicate_label"],
-            )
-            for row in cursor.fetchall()
-        ]
+        """Recursively retrieve all descendants down the ontology hierarchy using a CTE with cycle prevention."""
+        return self._traverse_hierarchy(identifier, "down", predicate=predicate, max_depth=max_depth)
 
     def get_relationships(
         self,
@@ -560,17 +536,17 @@ class DiseaseRepository:
                 if len(results) >= limit:
                     return results
 
-        # Tier 3: Prefix Name Match
+        # Tier 3: Indexed Prefix Name Match via LOWER(e.name) range scan
+        lower_prefix = cleaned_query.lower()
         cursor.execute(
             """
             SELECT e.id, e.name, d.definition
             FROM entities e
             LEFT JOIN definitions d ON e.id = d.entity_id
-            WHERE e.name LIKE ? AND e.is_obsolete = 0
-            ORDER BY LENGTH(e.name) ASC
+            WHERE LOWER(e.name) >= ? AND LOWER(e.name) < ? AND e.is_obsolete = 0
             LIMIT ?;
             """,
-            (f"{cleaned_query}%", limit),
+            (lower_prefix, f"{lower_prefix}\uffff", limit),
         )
         for row in cursor.fetchall():
             if row["id"] not in seen_ids:

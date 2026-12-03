@@ -34,14 +34,16 @@ class PhenotypeMatcher:
             List of PhenotypeMatchResult objects ranked by phenotype concordance
         """
         extracted = self.parser.extract_symptoms(query)
-        if not extracted:
+        positive_extracted = [s for s in extracted if not s.negated]
+        negated_extracted = [s for s in extracted if s.negated]
+        if not positive_extracted:
             return []
 
         cursor = self.conn.cursor()
 
         # Build candidate associations: symptom -> set of (disease_id, source)
         symptom_to_disease_matches: Dict[str, Dict[str, str]] = {}
-        total_query_ic = sum(s.information_content for s in extracted)
+        total_query_ic = sum(s.information_content for s in positive_extracted)
 
         for sym in extracted:
             matches_for_sym: Dict[str, str] = {}  # disease_id -> source ('relationship' or 'definition')
@@ -85,10 +87,10 @@ class PhenotypeMatcher:
 
             symptom_to_disease_matches[sym.matched_term_id] = matches_for_sym
 
-        # Group all candidate diseases that have at least ONE matched symptom
+        # Group all candidate diseases that have at least ONE matched positive symptom
         all_candidate_doids: Set[str] = set()
-        for matches in symptom_to_disease_matches.values():
-            all_candidate_doids.update(matches.keys())
+        for sym in positive_extracted:
+            all_candidate_doids.update(symptom_to_disease_matches.get(sym.matched_term_id, {}).keys())
 
         if not all_candidate_doids:
             return []
@@ -122,9 +124,10 @@ class PhenotypeMatcher:
 
             matched_phenotypes: List[MatchedPhenotype] = []
             unmatched_phenotypes: List[MatchedPhenotype] = []
+            excluded_phenotypes: List[MatchedPhenotype] = []
             matched_ic_sum = 0.0
 
-            for sym in extracted:
+            for sym in positive_extracted:
                 if did in symptom_to_disease_matches.get(sym.matched_term_id, {}):
                     source = symptom_to_disease_matches[sym.matched_term_id][did]
                     matched_phenotypes.append(
@@ -145,8 +148,19 @@ class PhenotypeMatcher:
                         )
                     )
 
+            for sym in negated_extracted:
+                if did in symptom_to_disease_matches.get(sym.matched_term_id, {}):
+                    excluded_phenotypes.append(
+                        MatchedPhenotype(
+                            id=sym.matched_term_id,
+                            name=sym.matched_term_name,
+                            ic=sym.information_content,
+                            source=symptom_to_disease_matches[sym.matched_term_id][did],
+                        )
+                    )
+
             matched_count = len(matched_phenotypes)
-            total_count = len(extracted)
+            total_count = len(positive_extracted)
 
             # Query coverage percentage (weighted by Information Content)
             if total_query_ic > 0:
@@ -154,8 +168,10 @@ class PhenotypeMatcher:
             else:
                 weighted_coverage = (matched_count / total_count) * 100.0
 
-            # Score is weighted overlap (0.0 to 1.0)
+            # Score is weighted overlap (0.0 to 1.0), soft-penalized if negated symptoms are present
             score = (matched_ic_sum / total_query_ic) * (0.5 + 0.5 * (matched_count / total_count))
+            if excluded_phenotypes:
+                score *= 0.25
 
             results.append(
                 PhenotypeMatchResult(
@@ -167,16 +183,23 @@ class PhenotypeMatcher:
                     total_query_count=total_count,
                     matched_phenotypes=matched_phenotypes,
                     unmatched_phenotypes=unmatched_phenotypes,
+                    excluded_phenotypes=excluded_phenotypes,
                     disease_definition=row["definition"],
                 )
             )
 
         # Rank candidate diseases:
-        # 1. Number of matched query symptoms (descending)
-        # 2. Weighted query coverage (descending)
-        # 3. Overall overlap score (descending)
+        # 1. Fewer conflicting negated symptoms (ascending)
+        # 2. Number of matched query symptoms (descending)
+        # 3. Weighted query coverage (descending)
+        # 4. Overall overlap score (descending)
         results.sort(
-            key=lambda r: (r.matched_count, r.query_coverage_pct, r.score),
+            key=lambda r: (
+                -len(r.excluded_phenotypes),
+                r.matched_count,
+                r.query_coverage_pct,
+                r.score,
+            ),
             reverse=True,
         )
 
