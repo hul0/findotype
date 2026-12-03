@@ -30,6 +30,7 @@ It parses OBO-JSON graphs into a normalized SQLite database with FTS5 text index
 
 - [Knowledge Base at a Glance](#knowledge-base-at-a-glance)
 - [Quickstart](#quickstart)
+- [Deploying on Render](#deploying-on-render)
 - [Web Interface & REST API](#web-interface--rest-api)
 - [CLI Reference](#cli-reference)
 - [Python API Reference](#python-api-reference)
@@ -72,6 +73,26 @@ findotype serve --port 8000
 - **Web Interface**: [http://127.0.0.1:8000/](http://127.0.0.1:8000/)
 - **Interactive Swagger Docs**: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
 - **OpenAPI 3.0 Specification**: [http://127.0.0.1:8000/openapi.json](http://127.0.0.1:8000/openapi.json)
+
+---
+
+## Deploying on Render
+
+Findotype includes a [Render Blueprint](render.yaml) (`render.yaml`) for one-click deployment of the Web Interface, REST API, and Swagger UI.
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/hul0/findotype)
+
+During deployment, Render:
+1. Installs the `findotype` package (`pip install .`).
+2. Downloads the precompiled SQLite knowledge base (`findotype download-db` into `data/findotype.db`).
+3. Starts the server bound to `0.0.0.0` on Render's assigned `$PORT` (`findotype serve --host 0.0.0.0 --port ${PORT:-10000}`).
+4. Verifies service readiness using the `/api/stats` health check endpoint.
+
+If configuring a Web Service manually in the Render dashboard instead of using the Blueprint:
+- **Runtime**: `Python 3`
+- **Build Command**: `pip install . && findotype download-db`
+- **Start Command**: `findotype serve --host 0.0.0.0 --port $PORT`
+- **Health Check Path**: `/api/stats`
 
 ---
 
