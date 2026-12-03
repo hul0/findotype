@@ -24,6 +24,10 @@ It parses OBO-JSON graphs into a normalized SQLite database with FTS5 text index
 | **Offline Database Footprint** | **51.3 MB** | Compact single-file SQLite database (`data/findotype.db`) |
 | **External Dependencies** | **0** | Pure standard library (`python >= 3.10` + `sqlite3`) |
 
+### Social Benefit & Offline Healthcare Impact
+
+Findotype is designed for **zero-dependency, offline-first medical knowledge access**—making curated Disease Ontology (`DOID`) and Human Phenotype Ontology (`HPO`) reference data usable in low-connectivity rural clinics, community health programs, medical education, and rare-disease research without requiring cloud APIs, paid licenses, or high-end hardware. All symptom matching results include explicit educational/informational disclaimers and are not a substitute for clinical diagnosis.
+
 ---
 
 ## Contents
@@ -78,21 +82,26 @@ findotype serve --port 8000
 
 ## Deploying on Render
 
-Findotype includes a [Render Blueprint](render.yaml) (`render.yaml`) for one-click deployment of the Web Interface, REST API, and Swagger UI.
+Findotype includes a [Render Blueprint](render.yaml) (`render.yaml`) and a static site builder ([scripts/build_static.py](scripts/build_static.py)) for hosting the web interface as a **Render Static Site** with zero running backend.
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/hul0/findotype)
 
-During deployment, Render:
+During the static build, Render:
 1. Installs the `findotype` package (`pip install .`).
 2. Downloads the precompiled SQLite knowledge base (`findotype download-db` into `data/findotype.db`).
-3. Starts the server bound to `0.0.0.0` on Render's assigned `$PORT` (`findotype serve --host 0.0.0.0 --port ${PORT:-10000}`).
-4. Verifies service readiness using the `/api/stats` health check endpoint.
+3. Runs `python3 scripts/build_static.py --out dist` to export static JSON indexes, sharded disease payloads, `index.html`, and `static-api.js` into `dist/`.
+4. Publishes `dist/` via Render's static CDN.
 
-If configuring a Web Service manually in the Render dashboard instead of using the Blueprint:
-- **Runtime**: `Python 3`
-- **Build Command**: `pip install . && findotype download-db`
-- **Start Command**: `findotype serve --host 0.0.0.0 --port $PORT`
-- **Health Check Path**: `/api/stats`
+If configuring a Static Site manually in the Render dashboard instead of using the Blueprint:
+- **Build Command**: `pip install . && findotype download-db && python3 scripts/build_static.py --out dist`
+- **Publish Directory**: `dist`
+
+You can also build and preview the static bundle locally:
+
+```bash
+python3 scripts/build_static.py --db data/findotype.db --out dist
+python3 -m http.server --directory dist 8080
+```
 
 ---
 

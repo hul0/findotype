@@ -93,21 +93,30 @@ class PhenotypeMatcher:
         if not all_candidate_doids:
             return []
 
-        # For each candidate disease, calculate exact matched and unmatched symptoms
-        results: List[PhenotypeMatchResult] = []
-
-        for did in all_candidate_doids:
-            # Retrieve disease name and definition
+        # Batch-fetch disease names and definitions to avoid N+1 queries
+        disease_rows: Dict[str, sqlite3.Row] = {}
+        candidate_list = list(all_candidate_doids)
+        batch_size = 900  # Stay below SQLite's SQLITE_MAX_VARIABLE_NUMBER (999)
+        for i in range(0, len(candidate_list), batch_size):
+            batch = candidate_list[i : i + batch_size]
+            placeholders = ",".join("?" * len(batch))
             cursor.execute(
-                """
+                f"""
                 SELECT e.id, e.name, d.definition
                 FROM entities e
                 LEFT JOIN definitions d ON e.id = d.entity_id
-                WHERE e.id = ?;
+                WHERE e.id IN ({placeholders});
                 """,
-                (did,),
+                tuple(batch),
             )
-            row = cursor.fetchone()
+            for row in cursor.fetchall():
+                disease_rows[row["id"]] = row
+
+        # For each candidate disease, calculate exact matched and unmatched symptoms
+        results: List[PhenotypeMatchResult] = []
+
+        for did in candidate_list:
+            row = disease_rows.get(did)
             if not row:
                 continue
 

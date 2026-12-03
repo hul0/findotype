@@ -150,6 +150,49 @@ class TestServer(unittest.TestCase):
         self.assertIn("extracted_phenotypes", data)
         self.assertIn("candidate_diseases", data)
 
+    def test_security_headers_and_param_validation(self):
+        with urllib.request.urlopen(f"{self.base_url}/api/stats") as resp:
+            self.assertEqual(resp.status, HTTPStatus.OK)
+            self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertEqual(resp.headers.get("X-Frame-Options"), "DENY")
+
+        # Invalid integer query parameters should return 400 instead of 500
+        for bad_path in (
+            "/api/search?q=angiosarcoma&limit=abc",
+            "/api/match?symptoms=fever&limit=notanint",
+            "/api/diseases/DOID:0001816/ancestors?max_depth=xyz",
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(f"{self.base_url}{bad_path}")
+            self.assertEqual(ctx.exception.code, HTTPStatus.BAD_REQUEST)
+            ctx.exception.close()
+
+        # Out-of-bounds limit should be clamped cleanly
+        status, _, _ = self._get("/api/search?q=angiosarcoma&limit=99999")
+        self.assertEqual(status, HTTPStatus.OK)
+
+    def test_post_match_validation(self):
+        for bad_payload in ({"symptoms": "fever", "limit": "bad"}, {"limit": 5}):
+            req = urllib.request.Request(
+                f"{self.base_url}/api/match",
+                data=json.dumps(bad_payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req)
+            self.assertEqual(ctx.exception.code, HTTPStatus.BAD_REQUEST)
+            ctx.exception.close()
+
+    def test_web_ui_accessibility_and_xss_guards(self):
+        with urllib.request.urlopen(f"{self.base_url}/") as resp:
+            self.assertEqual(resp.status, HTTPStatus.OK)
+            self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+            body = resp.read().decode("utf-8")
+        self.assertIn('class="skip-link"', body)
+        self.assertIn('role="tablist"', body)
+        self.assertIn('aria-live="polite"', body)
+        self.assertIn("function escapeHtml(", body)
+
 
 if __name__ == "__main__":
     unittest.main()

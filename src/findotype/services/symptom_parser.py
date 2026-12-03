@@ -3,7 +3,7 @@
 import math
 import re
 import sqlite3
-from typing import List, Set, Union
+from typing import List, Optional, Set, Union
 
 from findotype.models.phenotype import ExtractedSymptom
 from findotype.ontology.curie import normalize_identifier
@@ -35,6 +35,7 @@ class SymptomParser:
 
     def __init__(self, connection: sqlite3.Connection):
         self.conn = connection
+        self._total_diseases: Optional[int] = None
 
     def _clean_natural_language(self, text: str) -> List[str]:
         """Convert natural language string into candidate symptom phrases."""
@@ -67,11 +68,18 @@ class SymptomParser:
         )
         return [row[0] for row in cursor.fetchall()]
 
+    def _get_total_diseases(self) -> int:
+        """Return cached count of DOID disease entities."""
+        if self._total_diseases is None:
+            cursor = self.conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM entities WHERE namespace = 'DOID' OR id LIKE 'DOID:%';")
+            self._total_diseases = max(1, cursor.fetchone()[0])
+        return self._total_diseases
+
     def _calculate_ic(self, equivalent_ids: List[str], term_name: str) -> float:
         """Calculate statistical Information Content (IC) based on disease annotations."""
         cursor = self.conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM entities WHERE namespace = 'DOID' OR id LIKE 'DOID:%';")
-        total_diseases = max(1, cursor.fetchone()[0])
+        total_diseases = self._get_total_diseases()
 
         placeholders = ",".join("?" * len(equivalent_ids)) if equivalent_ids else "''"
         sql = f"""

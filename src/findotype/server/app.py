@@ -13,6 +13,19 @@ from findotype.services.ontology_service import Findotype
 
 logger = logging.getLogger("findotype.server")
 _thread_local = threading.local()
+MAX_POST_BODY_BYTES = 65536
+MAX_QUERY_LIMIT = 100
+MAX_TRAVERSAL_DEPTH = 200
+
+
+def _parse_int_param(raw: Any, default: int, minimum: int = 1, maximum: int = MAX_QUERY_LIMIT) -> int:
+    """Parse and clamp an integer query or JSON parameter, raising ValueError if invalid."""
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, bool):
+        raise ValueError("Boolean is not a valid integer parameter")
+    value = int(raw)
+    return max(minimum, min(maximum, value))
 
 # Swagger UI HTML Template referencing standard CDN distribution
 SWAGGER_UI_HTML = """<!DOCTYPE html>
@@ -67,6 +80,9 @@ class FindotypeRequestHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
@@ -79,6 +95,9 @@ class FindotypeRequestHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         self.end_headers()
         self.wfile.write(payload)
 
@@ -163,7 +182,11 @@ class FindotypeRequestHandler(BaseHTTPRequestHandler):
             if not q:
                 self._send_json({"error": "Missing query parameter 'q'"}, status=HTTPStatus.BAD_REQUEST)
                 return
-            limit = int(query_params.get("limit", [20])[0])
+            try:
+                limit = _parse_int_param(query_params.get("limit", ["20"])[0], default=20)
+            except ValueError:
+                self._send_json({"error": "Invalid 'limit' parameter; must be an integer"}, status=HTTPStatus.BAD_REQUEST)
+                return
             results = engine.search_diseases(q, limit=limit)
             data = [
                 {
@@ -181,7 +204,11 @@ class FindotypeRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/match":
             symptoms = query_params.get("symptoms", [""])[0].strip()
-            limit = int(query_params.get("limit", [10])[0])
+            try:
+                limit = _parse_int_param(query_params.get("limit", ["10"])[0], default=10)
+            except ValueError:
+                self._send_json({"error": "Invalid 'limit' parameter; must be an integer"}, status=HTTPStatus.BAD_REQUEST)
+                return
             extracted = engine.extract_symptoms(symptoms)
             results = engine.match_phenotypes(symptoms, limit=limit)
             disclaimer = (
@@ -291,10 +318,26 @@ class FindotypeRequestHandler(BaseHTTPRequestHandler):
                 elif action == "children":
                     nodes = engine.get_children(disease_id)
                 elif action == "ancestors":
-                    max_depth = int(query_params.get("max_depth", [50])[0])
+                    try:
+                        max_depth = _parse_int_param(
+                            query_params.get("max_depth", ["50"])[0],
+                            default=50,
+                            maximum=MAX_TRAVERSAL_DEPTH,
+                        )
+                    except ValueError:
+                        self._send_json({"error": "Invalid 'max_depth' parameter; must be an integer"}, status=HTTPStatus.BAD_REQUEST)
+                        return
                     nodes = engine.get_ancestors(disease_id, max_depth=max_depth)
                 elif action == "descendants":
-                    max_depth = int(query_params.get("max_depth", [50])[0])
+                    try:
+                        max_depth = _parse_int_param(
+                            query_params.get("max_depth", ["50"])[0],
+                            default=50,
+                            maximum=MAX_TRAVERSAL_DEPTH,
+                        )
+                    except ValueError:
+                        self._send_json({"error": "Invalid 'max_depth' parameter; must be an integer"}, status=HTTPStatus.BAD_REQUEST)
+                        return
                     nodes = engine.get_descendants(disease_id, max_depth=max_depth)
                 elif action == "relationships":
                     rels = engine.get_relationships(disease_id)
@@ -334,7 +377,19 @@ class FindotypeRequestHandler(BaseHTTPRequestHandler):
         parsed_url = urllib.parse.urlparse(self.path)
         path = parsed_url.path.rstrip("/")
 
-        content_length = int(self.headers.get("Content-Length", 0))
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            self._send_json({"error": "Invalid Content-Length header"}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        if content_length < 0:
+            self._send_json({"error": "Invalid Content-Length header"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        if content_length > MAX_POST_BODY_BYTES:
+            self._send_json({"error": "Request body too large"}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            return
+
         body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
         try:
             payload = json.loads(body) if body else {}
@@ -342,13 +397,21 @@ class FindotypeRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Invalid JSON body"}, status=HTTPStatus.BAD_REQUEST)
             return
 
+        if not isinstance(payload, dict):
+            self._send_json({"error": "JSON body must be an object"}, status=HTTPStatus.BAD_REQUEST)
+            return
+
         engine = self.get_engine()
 
         if path == "/api/match":
             symptoms = payload.get("symptoms", "")
-            limit = int(payload.get("limit", 10))
-            if not symptoms:
-                self._send_json({"error": "Missing 'symptoms' in JSON body"}, status=HTTPStatus.BAD_REQUEST)
+            if not isinstance(symptoms, (str, list)) or not symptoms:
+                self._send_json({"error": "Missing or invalid 'symptoms' in JSON body"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            try:
+                limit = _parse_int_param(payload.get("limit", 10), default=10)
+            except ValueError:
+                self._send_json({"error": "Invalid 'limit' in JSON body; must be an integer"}, status=HTTPStatus.BAD_REQUEST)
                 return
 
             extracted = engine.extract_symptoms(symptoms)
